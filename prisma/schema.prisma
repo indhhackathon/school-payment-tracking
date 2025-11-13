@@ -1,0 +1,288 @@
+// Prisma Schema for PaySchool
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  STAFF
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum MessageType {
+  INVOICE_CREATED
+  PAYMENT_REMINDER
+  OVERDUE_NOTICE
+  PAYMENT_CONFIRMATION
+  MANUAL
+}
+
+enum MessageStatus {
+  PENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  password      String
+  name          String
+  role          UserRole @default(STAFF)
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  schoolId      String
+  school        School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  auditLogs     AuditLog[]
+
+  @@index([schoolId])
+}
+
+model School {
+  id                String    @id @default(cuid())
+  name              String
+  address           String?
+  phone             String?
+  email             String?
+  logo              String?
+  currency          String    @default("MAD")
+
+  // Settings
+  defaultTuition    Float     @default(0)
+  invoiceDueDay     Int       @default(5) // Day of month invoices are due
+  reminderDaysBefore Int      @default(3) // Send reminder X days before due
+  overdueReminderDays Int     @default(7) // Send overdue reminder every X days
+
+  // WhatsApp Settings
+  whatsappEnabled   Boolean   @default(false)
+  whatsappApiKey    String?
+  whatsappPhone     String?
+
+  // Message Templates
+  invoiceTemplate   String?
+  reminderTemplate  String?
+  overdueTemplate   String?
+  confirmationTemplate String?
+
+  // Onboarding
+  onboardingComplete Boolean  @default(false)
+
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  users             User[]
+  students          Student[]
+  invoices          Invoice[]
+  messages          WhatsAppMessage[]
+  auditLogs         AuditLog[]
+  settings          Setting[]
+}
+
+model Student {
+  id              String    @id @default(cuid())
+  schoolId        String
+  school          School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  // Student Information
+  firstName       String
+  lastName        String
+  dateOfBirth     DateTime?
+  grade           String?
+  studentId       String?   // Custom student ID from school
+
+  // Parent/Guardian Information
+  parentName      String
+  parentPhone     String
+  parentEmail     String?
+  secondaryPhone  String?
+
+  // Financial Information
+  monthlyTuition  Float
+  balance         Float     @default(0) // Outstanding balance
+  totalPaid       Float     @default(0)
+  totalOwed       Float     @default(0)
+
+  // Flags
+  active          Boolean   @default(true)
+  riskFlag        Boolean   @default(false) // For students with repeated late payments
+  notes           String?
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  invoices        Invoice[]
+  payments        Payment[]
+  messages        WhatsAppMessage[]
+
+  @@index([schoolId])
+  @@index([parentPhone])
+  @@index([active])
+}
+
+model Invoice {
+  id              String        @id @default(cuid())
+  schoolId        String
+  school          School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studentId       String
+  student         Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  // Invoice Details
+  invoiceNumber   String        @unique
+  amount          Float
+  dueDate         DateTime
+  monthYear       String        // e.g., "2024-01" for January 2024
+  description     String?
+
+  // Status
+  status          InvoiceStatus @default(PENDING)
+  paidAt          DateTime?
+  paidAmount      Float         @default(0)
+
+  // Metadata
+  reminderSentAt  DateTime?
+  overdueSentAt   DateTime?
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  payments        Payment[]
+  messages        WhatsAppMessage[]
+
+  @@index([schoolId])
+  @@index([studentId])
+  @@index([status])
+  @@index([dueDate])
+  @@index([monthYear])
+}
+
+model Payment {
+  id              String   @id @default(cuid())
+  invoiceId       String
+  invoice         Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  studentId       String
+  student         Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  // Payment Details
+  amount          Float
+  paymentDate     DateTime @default(now())
+  paymentMethod   String?  // Cash, Bank Transfer, Check, etc.
+  reference       String?  // Transaction reference or check number
+
+  // Receipt
+  receiptUrl      String?  // Path to uploaded receipt image/document
+
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([invoiceId])
+  @@index([studentId])
+}
+
+model WhatsAppMessage {
+  id              String        @id @default(cuid())
+  schoolId        String
+  school          School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studentId       String
+  student         Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  invoiceId       String?
+  invoice         Invoice?      @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+
+  // Message Details
+  type            MessageType
+  status          MessageStatus @default(PENDING)
+  phoneNumber     String
+  message         String        @db.Text
+
+  // Timestamps
+  sentAt          DateTime?
+  deliveredAt     DateTime?
+  readAt          DateTime?
+
+  // Error handling
+  error           String?
+  retryCount      Int           @default(0)
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([schoolId])
+  @@index([studentId])
+  @@index([status])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model Setting {
+  id              String   @id @default(cuid())
+  schoolId        String
+  school          School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  key             String
+  value           String   @db.Text
+  category        String   @default("general")
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([schoolId, key])
+  @@index([schoolId])
+}
+
+model AuditLog {
+  id              String   @id @default(cuid())
+  schoolId        String
+  school          School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  userId          String?
+  user            User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  action          String   // e.g., "STUDENT_CREATED", "INVOICE_PAID", "MESSAGE_SENT"
+  entity          String   // e.g., "Student", "Invoice", "Payment"
+  entityId        String?
+  details         String?  @db.Text
+  ipAddress       String?
+
+  createdAt       DateTime @default(now())
+
+  @@index([schoolId])
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model AutomationLog {
+  id              String   @id @default(cuid())
+
+  // Job Details
+  jobType         String   // e.g., "DAILY_REMINDER_CHECK"
+  status          String   // e.g., "SUCCESS", "FAILED", "RUNNING"
+
+  // Results
+  itemsProcessed  Int      @default(0)
+  itemsSucceeded  Int      @default(0)
+  itemsFailed     Int      @default(0)
+
+  details         String?  @db.Text
+  error           String?  @db.Text
+
+  startedAt       DateTime @default(now())
+  completedAt     DateTime?
+
+  @@index([jobType])
+  @@index([startedAt])
+}
